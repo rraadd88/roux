@@ -69,6 +69,8 @@ workflow = [
     "jupytext",
     "removestar",
     "gitpython",
+    "psutil", # the parallel tasks of a phase (run-workflow)
+    "pymupdf", # the figures' assets (run-workflow --figs, --assets)
 ]
 all = [
     "roux[data,stat,viz,fast,workflow]",

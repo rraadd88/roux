@@ -48,9 +48,7 @@ def get_service(service_name="drive", access_limit=True, client_config=None):
     if client_config is None:
         from getpass import getpass
 
-        import json
-
-        client_config = json.loads(getpass())
+        client_config = eval(getpass())
 
     # Define the required scopes
     SCOPES = [service_name2params[service_name]["scope"]]

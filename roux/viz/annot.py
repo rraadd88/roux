@@ -32,15 +32,33 @@ def annot_side_curved(
     test: bool = False,
     kws_text={},
     text_multicolored=False,
+    *,
+    avoid: list = None,
+    text_width: float = None,
+    min_spacing: float = None,
     **kws_line,
 ):
     """Annot elements of the plots on the of the side plot using bezier lines.
+
+    Args:
+        avoid (list, optional): artists (e.g. `Text`, measured after a canvas draw) or `Bbox`-es (in axes coordinates) that the labels must not overlap. The label slots overlapping them are skipped and the labels are re-spaced over the remaining range; if there is not enough room: a warning and the default placement. Defaults to None.
+        text_width (float, optional): fixed width of the labels' column beyond the axes, in axes fraction (of the axes' width, or height for `loc='top'`). The labels are aligned on its outer edge and wrapped (`linebreaker`) to fit in it, so the column ends exactly `text_width` beyond the axes whatever the labels. Overrides `off`. Defaults to None.
+        min_spacing (float, optional): minimum spacing between the labels' centers, as a multiple of the measured label heights (1: touching). The labels are spaced over `lim` in proportion to their heights. Defaults to None (off; 1 if `avoid` or `text_width` is given).
+
+    Returns:
+        plt.Axes: `plt.Axes` object, with the labels' union extent in axes coordinates (a `Bbox`) in `ax._annot_side_bbox`.
 
     Usage:
         1. Allows m:1 mappings between points and labels
     """
     if ax is None:
         ax = plt.gca()
+    ## the placement options (off by default: the output is unchanged)
+    layout = (
+        avoid is not None or text_width is not None or min_spacing not in [None, False]
+    )
+    if layout and min_spacing in [None, True]:
+        min_spacing = 1.0
 
     ## for resettings at the end
     lims = dict(
@@ -58,7 +76,11 @@ def annot_side_curved(
             range2=lims["ylim"] if loc == "right" else lims["xlim"],
         )
     if lim is None:
-        lim = lims["ylim"] if loc == "right" else lims["xlim"]
+        lim = (
+            lims["ylim"]
+            if loc == "right" or (layout and loc == "left")
+            else lims["xlim"]
+        )
 
     from roux.stat.paired import get_diff_sorted
 
@@ -68,7 +90,15 @@ def annot_side_curved(
         off = max(lim_) + (size * off)
     else:
         off = min(lim_) - (size * off)
+    if text_width is not None:
+        ## the outer edge of the labels' column: axes fraction -> data
+        pos = (1 + text_width) if loc in ["right", "top"] else -text_width
+        i = 0 if loc in ["left", "right"] else 1
+        xy = [0, 0]
+        xy[i] = pos
+        off = ax.transData.inverted().transform(ax.transAxes.transform(xy))[i]
     # print(off)
+    n_texts = len(ax.texts)
 
     if loc == "right":
         kws_text_loc = dict(
@@ -138,6 +168,21 @@ def annot_side_curved(
             }
         )
     )
+    texts = list(ax.texts[n_texts:])  ## one per row of data1
+    if layout:
+        data1 = _layout_side_labels(
+            ax=ax,
+            data1=data1,
+            texts=texts,
+            col_label=col_label,
+            loc=loc,
+            lim=lim,
+            avoid=avoid,
+            text_width=text_width,
+            min_spacing=min_spacing,
+        )
+    ## the shown labels (wrapped if text_width)
+    label2text = dict(zip(data1[col_label], [t.get_text() for t in texts]))
 
     if text_multicolored not in [False, None]:
         if isinstance(text_multicolored, dict):
@@ -149,7 +194,7 @@ def annot_side_curved(
                 from roux.viz.figure import get_text
 
                 ts = get_text(
-                    s,
+                    label2text.get(s, s),
                     # fig=fig,
                     ax=ax,
                 )
@@ -229,9 +274,162 @@ def annot_side_curved(
     )
     ## resets ax lims
     ax.set(**lims)
+    ## the space taken by the labels, for the callers
+    if len(texts) != 0:
+        from matplotlib.transforms import Bbox
+
+        renderer = ax.figure.canvas.get_renderer()
+        ax._annot_side_bbox = Bbox.union(
+            [t.get_window_extent(renderer=renderer) for t in texts]
+        ).transformed(ax.transAxes.inverted())
     if test:
         print(data2)
     return ax
+
+
+def _layout_side_labels(
+    ax: plt.Axes,
+    data1: pd.DataFrame,
+    texts: list,
+    col_label: str,
+    loc: str,
+    lim: tuple,
+    avoid: list = None,
+    text_width: float = None,
+    min_spacing: float = 1.0,
+) -> pd.DataFrame:
+    """Place the side labels of `annot_side_curved`: wrapped to a column's width, not overlapping each other or the artists to avoid.
+
+    Parameters:
+        ax (plt.Axes): `plt.Axes` object.
+        data1 (pd.DataFrame): the labels, one per row of `texts`, with their positions.
+        texts (list): the `Text` objects of the labels.
+        col_label (str): column with the labels.
+        loc (str): location: 'right', 'left' or 'top'.
+        lim (tuple): range of the labels' centers (data coordinates).
+        avoid (list): artists or `Bbox`-es (axes coordinates) to avoid.
+        text_width (float): width of the labels' column (axes fraction).
+        min_spacing (float): minimum spacing between the labels' centers, as a multiple of their heights.
+
+    Returns:
+        pd.DataFrame: `data1` with the updated positions.
+    """
+    from matplotlib.transforms import Bbox
+
+    fig = ax.figure
+    if avoid is not None:
+        fig.canvas.draw()  ## the extents of the artists to avoid
+    renderer = fig.canvas.get_renderer()
+    ## d: the axis of the labels' depth (away from the axes), s: of their slots
+    d, s = (0, 1) if loc in ["left", "right"] else (1, 0)
+    col_s, col_d = ("y", "x") if d == 0 else ("x", "y")
+
+    def get_size(t, i):
+        return t.get_window_extent(renderer=renderer).size[i]
+
+    ## wrap to the column's width
+    if text_width is not None:
+        width = text_width * ax.get_window_extent(renderer=renderer).size[d]
+        for t, label in zip(texts, data1[col_label]):
+            if get_size(t, d) <= width:
+                continue
+            fits = False
+            for break_long_words in [False, True]:
+                for w in range(len(label) - 1, 0, -1):
+                    t.set_text(
+                        linebreaker(
+                            label, break_pt=w, break_long_words=break_long_words
+                        )
+                    )
+                    if get_size(t, d) <= width:
+                        fits = True
+                        break
+                if fits:
+                    break
+            if not fits:
+                logging.warning(f"annot_side: label wider than text_width: {label}")
+
+    ## slots, in display coordinates
+    def to_display(v):
+        xy = np.array([ax.get_xlim()[0], ax.get_ylim()[0]], dtype=float)
+        xy[s] = v
+        return ax.transData.transform(xy)[s]
+
+    def to_data(v):
+        xy = ax.transData.transform([ax.get_xlim()[0], ax.get_ylim()[0]])
+        xy[s] = v
+        return ax.transData.inverted().transform(xy)[s]
+
+    exts = [t.get_window_extent(renderer=renderer) for t in texts]
+    rng = sorted([to_display(v) for v in lim])
+    pos = np.array([to_display(v) for v in data1[col_s]])
+    order = np.argsort(pos, kind="stable")
+    sizes = np.array([e.size[s] for e in exts])[order]
+    pad = (
+        2 * fig.dpi / 72
+    )  ## 2 points between the labels and around the artists to avoid
+    ## forbidden ranges of the centers: the artists overlapping the column
+    col = (
+        min(e.get_points()[0][d] for e in exts),
+        max(e.get_points()[1][d] for e in exts),
+    )
+    forbidden = []
+    for a in [] if avoid is None else avoid:
+        if isinstance(a, Bbox):
+            b = a.transformed(ax.transAxes)
+        else:
+            b = a.get_window_extent(renderer=renderer)
+        (b0, b1) = b.get_points()
+        if b0[d] < col[1] and b1[d] > col[0]:
+            m = sizes.max() / 2 + pad
+            forbidden.append((b0[s] - m, b1[s] + m))
+    ## free segments of the range
+    segs = [list(rng)]
+    for f0, f1 in sorted(forbidden):
+        segs = [
+            x
+            for a0, a1 in segs
+            for x in ([a0, min(a1, f0)], [max(a0, f1), a1])
+            if x[1] >= x[0]
+        ]
+    length = sum(a1 - a0 for a0, a1 in segs)
+    gaps = min_spacing * (sizes[:-1] + sizes[1:]) / 2 + pad
+    if len(segs) == 0 or gaps.sum() > length:
+        logging.warning(
+            "annot_side: not enough room for the labels; using the default placement."
+        )
+        return data1
+    ## positions along the free segments, spaced in proportion to the labels' heights
+    if len(texts) == 1:
+        p = pos[0]
+        vs = [min(max(p, a0), a1) for a0, a1 in segs]
+        vs = [vs[int(np.argmin([abs(v - p) for v in vs]))]]
+    else:
+        ts = np.concatenate([[0], np.cumsum(gaps)]) * length / gaps.sum()
+        vs = []
+        for t in ts:
+            for a0, a1 in segs:
+                if t <= (a1 - a0) + 1e-9 or [a0, a1] == segs[-1]:
+                    vs.append(a0 + min(t, a1 - a0))
+                    break
+                t -= a1 - a0
+    new = np.empty(len(texts))
+    new[order] = vs
+    data1 = data1.copy()
+    data1[col_s] = [to_data(v) for v in new]
+    for t, v in zip(texts, data1[col_s]):
+        xy = list(t.get_position())
+        xy[s] = v
+        t.set_position(xy)
+    ## the ends of the lines: the inner edges of the labels
+    data1[col_d + "_text"] = [
+        getattr(
+            t.get_window_extent(renderer=renderer).transformed(ax.transData.inverted()),
+            "xmin" if loc == "right" else "xmax" if loc == "left" else "ymin",
+        )
+        for t in texts
+    ]
+    return data1
 
 
 def annot_side(
@@ -272,6 +470,10 @@ def annot_side(
     cols: str = None,
     ax: plt.Axes = None,
     test=False,
+    *,
+    avoid: list = None,
+    text_width: float = None,
+    min_spacing: float = None,
     **kws_text,
 ) -> plt.Axes:
     """Annot elements of the plots on the of the side plot.
@@ -293,12 +495,15 @@ def annot_side(
         zorder (int, optional): z-order. Defaults to 1.
         color (str, optional): color of the line. Defaults to 'gray'.
         kws_line (dict, optional): parameters for formatting the line. Defaults to {}.
+        avoid (list, optional): `kind='curved'` only: artists (e.g. `Text`) or `Bbox`-es (in axes coordinates) that the labels must not overlap; the labels are re-spaced around them (not enough room: a warning and the default placement). Defaults to None.
+        text_width (float, optional): `kind='curved'` only: fixed width of the labels' column beyond the axes, in axes fraction; the labels are aligned on its outer edge and wrapped to fit. Defaults to None.
+        min_spacing (float, optional): `kind='curved'` only: minimum spacing between the labels' centers, as a multiple of the measured label heights. Defaults to None (off; 1 if `avoid` or `text_width` is given).
 
     Keyword Args:
         kws: parameters provided to the `ax.text` function.
 
     Returns:
-        plt.Axes: `plt.Axes` object.
+        plt.Axes: `plt.Axes` object. With `kind='curved'`, the labels' union extent in axes coordinates (a `Bbox`) is in `ax._annot_side_bbox`.
     """
     if kind == "curved":
         return annot_side_curved(
@@ -319,7 +524,14 @@ def annot_side(
             test=test,  #: bool = False,
             kws_text=kws_text,  # ={},
             text_multicolored=text_multicolored,
+            avoid=avoid,
+            text_width=text_width,
+            min_spacing=min_spacing,
             **kws_line,
+        )
+    if avoid is not None or text_width is not None or min_spacing is not None:
+        logging.warning(
+            "annot_side: avoid, text_width and min_spacing are used only with kind='curved'"
         )
 
     if ax is None:

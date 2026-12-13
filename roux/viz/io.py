@@ -319,6 +319,55 @@ def get_plot_inputs(
         )
 
 
+def get_plots_inputs(
+    plot_paths: dict,
+    col: str = "subset",
+    kws_plot: dict | None = None,
+    kws_plots: dict | None = None,
+    kws_fig: dict | None = None,
+) -> tuple:
+    """
+    The inputs of a combined plot: the saved plots' data stacked and their parameters.
+
+    A combined plot (e.g. the intra- and intergenic plots side by side) saved by `to_plot` like any other plot: its data
+    are the saved plots' data stacked (a key column), its parameters theirs (one entry per key) plus the figure's. Its
+    code then draws the panels from these alone, so its `plot.py` is standalone (`read_plot` works without the saved
+    plots' folders), and its data are the source data (e.g. `roux.workflow.pub.to_review`).
+
+    Usage:
+        data,kws_plot=get_plots_inputs({'intra': p1, 'inter': p2}, col='int level', kws_plot={'plot': {...}})
+        begin_plot()
+        ax=fig_func(data, kws_plot)  ## a function drawing a panel per key from `data` and `kws_plot`
+        to_plot(outp, data=data, kws_plot=kws_plot)
+
+    Parameters:
+        plot_paths (dict): {key: path of a plot saved by `to_plot`}, in the order of the panels.
+        col (str): the column of the keys in the stacked data (must not be in the data of the plots).
+        kws_plot (dict): parameters updating those of every plot (deep-merged, as `read_plot(p, kws_plot=...)`).
+        kws_plots (dict): {key: parameters updating those of that plot} (after `kws_plot`).
+        kws_fig (dict): the parameters of the combined figure, as `kws_plot['fig']` (its `order`: the keys, by
+            default).
+
+    Returns:
+        tuple: (data, kws_plot): the stacked data (`col` first); {key: the parameters of the plot, `fig`: kws_fig}.
+    """
+    import pandas as pd
+    from roux.lib.dict import merge_dicts_deep
+
+    assert "fig" not in plot_paths, "`fig` is the key of the figure's parameters"
+    dfs, kws = {}, {}
+    for k, p in plot_paths.items():
+        _, df, kws_ = get_plot_inputs(p)
+        assert col not in df, (col, p)
+        dfs[k] = df
+        kws[k] = merge_dicts_deep(
+            merge_dicts_deep(kws_, kws_plot or {}), (kws_plots or {}).get(k, {})
+        )
+    data = pd.concat(dfs, names=[col, None]).reset_index(level=0).reset_index(drop=True)
+    kws["fig"] = {"order": list(plot_paths), **(kws_fig or {})}
+    return data, kws
+
+
 def get_logp(logp: str = None) -> str:
     """The path of the log of the code of a kernel.
 
@@ -403,14 +452,10 @@ def get_lines(logp: str = None, sep: str = "begin_plot()", test: bool = False) -
             ("to_plot(" not in line_) and (not line_.startswith("saveplot("))
         ):
             continue
-        indent = len(line) - len(line.lstrip(" "))
         if len(lines) == 0:
-            spaces = indent  # *' '
-        elif indent < spaces and line_.rstrip().endswith(":"):
-            ## a block header around `to_plot(` (e.g. `if ...:`): its body is dedented to the plot's level
-            continue
+            spaces = len(line) - len(line.lstrip(" "))  # *' '
         ## dedent by the indent of `to_plot(`: only the leading spaces (a less indented line keeps its text)
-        line = line[min(spaces, indent) :]
+        line = line[min(spaces, len(line) - len(line.lstrip(" "))) :]
         lines.append(line)
         if test:
             print(f"'{line}'")
@@ -462,9 +507,7 @@ def to_script(
         return
     # make def
     for linei, line in enumerate(lines):
-        if (
-            "plt.subplot(" in line or "plt.subplots(" in line
-        ) and not line.lstrip().startswith("if ax is None"):
+        if "plt.subplot(" in line or "plt.subplots(" in line:
             lines[linei] = f"if ax is None:{line} #noqa"
     lines = [f"    {l}" for l in lines]
     lines = "\n".join(lines)
@@ -518,6 +561,7 @@ def to_plot(
         df1 (pd.DataFrame, optional): dataframe with plotting data. Defaults to None.
         data (pd.DataFrame, optional): dataframe with plotting data. Defaults to None.
         kws_plot (dict, optional): parameters for plotting. Defaults to dict().
+        stats (dict|pd.DataFrame, optional): the stats of the plot, saved in `stats.yaml` (flat keys) together with the plot's own `ax.stats` (`roux.lib.dict.get_fig_stats`; the given ones win on the same keys). None: no `stats.yaml`. Defaults to dict().
         logp (str, optional): path to the log. Defaults to None (`get_logp`: one per kernel).
         sep (str, optional): separator marking the start of the plotting code in jupyter notebook. Defaults to 'begin_plot()'.
         validate (bool, optional): validate the "readability" using `read_plot` function. Defaults to False.
@@ -532,13 +576,32 @@ def to_plot(
 
     Notes:
         Requirement:
-            1. Start logging in the jupyter notebook, before the plotting code: `begin_plot()`
-               (one log per kernel, see `get_logp`).
+            1. Start logging in the jupyter notebook.
+
+            from IPython import get_ipython
+            log_notebookp=f'log_notebook.log';open(log_notebookp, 'w').close();get_ipython().run_line_magic('logstart','{log_notebookp} over')
 
     """
-    if stats is not None and isinstance(plotp, plt.Axes):
-        if hasattr(plotp, "stats"):
-            stats = plotp.stats
+    ## the stats saved: the plot's own (`ax.stats` of the axes given, else of the current figure's axes:
+    ## `get_fig_stats`), updated with the given `stats` (flat keys: the given ones win); None: no stats saved
+    if stats is not None:
+        from roux.lib.dict import flatten_dict, get_fig_stats, get_stats_dict
+
+        try:
+            stats_ax = get_fig_stats(
+                plotp
+                if isinstance(plotp, plt.Axes)
+                else (plt.gcf() if plt.get_fignums() else None)
+            )
+        except (TypeError, ValueError) as e:
+            logging.warning(f"ax.stats not saved ({e})")
+            stats_ax = {}
+        try:
+            stats = get_stats_dict(stats)
+        except (TypeError, ValueError) as e:
+            logging.warning(f"stats not made plain ({e})")
+        if stats_ax:
+            stats = {**flatten_dict(stats_ax), **flatten_dict(stats)}
 
     # save plot
     plotp = savefig(
@@ -635,6 +698,90 @@ def read_plot(p: str, safe: bool = False, test: bool = False, **kws_plot) -> plt
         if p.endswith(".py"):
             p = (read_ps(f"{dirname(p)}.*png") + read_ps(f"{dirname(p)}.*pdf"))[0]
         return plot_image(p, **kws_plot)
+
+
+def check_same_png(fig, png_path: Path, tol: float = 0.01) -> str:
+    """The replotted figure vs its saved png (as `to_plot` saves it: dpi 500, tight).
+
+    Parameters:
+        fig: the figure.
+        png_path (Path): the saved png.
+        tol (float): the mean absolute difference of the pixels (on 0-1) allowed.
+
+    Returns:
+        str: '' if the same, else what differs.
+    """
+    import tempfile
+
+    import matplotlib.image as mpimg
+
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "replot.png"
+        fig.savefig(p, dpi=500, bbox_inches="tight")
+        a, b = mpimg.imread(png_path), mpimg.imread(p)
+    if a.shape != b.shape:
+        return f"size {a.shape[:2]} -> {b.shape[:2]}"
+    diff = float(np.abs(a[..., :3] - b[..., :3]).mean())
+    return "" if diff <= tol else f"mean pixel difference {diff:.4f}"
+
+
+def to_saved_stats(
+    plot_path: Path, check_png: bool = True, replot: bool = False, cwd: str = None
+) -> dict:
+    """A saved plot (`<plot>/plot.py` + its data) re-saved with its stats, without changing anything else: replotted
+    (`read_plot`), its `ax.stats` (`roux.lib.dict.get_fig_stats`, flat keys) written to `<plot>/stats.yaml`.
+
+    The check before writing: the previous stats, if any, unchanged (those the replot doesn't make kept); else the
+    replot the same as the saved png (`check_same_png`). A difference: an error (the step reruns instead).
+
+    Parameters:
+        plot_path (Path): the plot's folder (`<plot>/`, next to `<plot>.png`).
+        check_png (bool): compare the replot with the saved png (if no previous stats); `False` only when compared by
+            hand (e.g. a layout difference only, the same values).
+        replot (bool): also the png and pdf rewritten from the replot (as `to_plot`: dpi 500, tight), e.g. for a change
+            of the plot's shared code; no png check.
+        cwd (str): the folder to replot from, e.g. the one the plot was saved from, so that the relative paths in its
+            config (e.g. `../data/...`) resolve; None: the current one.
+
+    Returns:
+        dict: the stats written.
+    """
+    import os
+
+    from roux.lib.dict import flatten_dict, get_fig_stats
+
+    plot_path = Path(plot_path).resolve()
+    cwd_prev = os.getcwd()
+    if cwd is not None:
+        os.chdir(cwd)
+    try:
+        ax = read_plot(str(plot_path))
+    finally:
+        os.chdir(cwd_prev)
+    stats = flatten_dict(get_fig_stats(ax))
+    p = plot_path / "stats.yaml"
+    prev = (read_dict(str(p)) or {}) if p.exists() else {}
+    if prev:
+        diff = sorted(k for k, v in prev.items() if k in stats and stats[k] != v)
+        if diff:
+            raise ValueError(
+                f"{plot_path}: the stats differ from the saved ones: {diff}"
+            )
+        stats = {**prev, **stats}
+    elif check_png and not replot:
+        diff = check_same_png(ax.figure, plot_path.with_suffix(".png"))
+        if diff:
+            raise ValueError(
+                f"{plot_path}: the replot differs from the saved png: {diff}"
+            )
+    if replot:
+        for fmt in ["png", "pdf"]:
+            ax.figure.savefig(
+                plot_path.with_suffix(f".{fmt}"), dpi=500, bbox_inches="tight"
+            )
+    plt.close(ax.figure)
+    to_dict(stats, str(p))
+    return stats
 
 
 ## files

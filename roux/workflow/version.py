@@ -56,9 +56,7 @@ def git_commit(
             if yes:
                 commit(repo)
             else:
-                repo.git.add(
-                    __import__("ast").literal_eval(input("list of files in py syntax:"))
-                )
+                repo.git.add(eval(input("list of files in py syntax:")))
         if suffix_message == "":
             if not force:
                 suffix_message = input("commit message:")
@@ -71,7 +69,23 @@ import subprocess
 
 
 def get_tag(fillna="test"):
-    """Get the current version tag."""
+    """Get the current version tag.
+
+    Parameters:
+        fillna (str): the tag if git gives none.
+
+    Returns:
+        str: the env var `ROUX_TAG` if set (a temporary override of the git tag, set per invocation by a caller,
+        e.g. a workflow runner; inherited by the nested calls, as `ROUX_CACHE_DIR`), else the latest git tag.
+    """
+    import os
+
+    ## the override
+    if os.environ.get("ROUX_TAG", "") != "":
+        logging.warning(
+            f"Current tag from ROUX_TAG (not git): {os.environ['ROUX_TAG']}"
+        )
+        return os.environ["ROUX_TAG"]
     for com in [
         "git tag --sort=-v:refname | head -n 1",
         "git describe --abbrev=0 --tags",

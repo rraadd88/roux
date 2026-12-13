@@ -426,9 +426,18 @@ def run_tasks_nb(
         if post and not fast:
             from roux.workflow.nb import to_html, valid_post_task_deps
 
+            def _to_html(p):
+                ## the html is a display of the run (its outputs are the notebooks): a failed render (e.g. quarto or
+                ## its env missing) is a warning, not a failure of the tasks
+                try:
+                    return to_html(p)
+                except Exception as err:
+                    logging.warning(f"post: the html of {p} not rendered: {err!r}")
+                    return None
+
             if valid_post_task_deps:
                 df1["html path"] = df1.rd.apply_async(
-                    lambda x: to_html(
+                    lambda x: _to_html(
                         x["nb path"],
                     ),
                     cpus=cpus,
@@ -793,6 +802,9 @@ def run_tasks(
     Notes:
         Slurm script is created even if runner=='bash'
 
+        `runner='py'` with a `.py` script: in-process, its `run(**params)` per params, in order (no kernel; not
+        inferred: the default for a `.py` stays `bash`).
+
         `kernel` is used by every runner (for `bash` and `slurm`, as papermill's `--kernel`); if None, the
         notebooks run with the kernel in their metadata.
 
@@ -971,6 +983,19 @@ def run_tasks(
 
     if len(params) == 0:
         return
+
+    if runner.startswith("py") and script_type == "py":
+        ## in-process: the script's `run(**pms)`, per params in order (no kernel; an error propagates)
+        from roux.workflow.function import import_from_file
+
+        if isinstance(params, dict):
+            params = list(params.values())
+        for pms in tqdm(params, disable=len(params) <= 1):
+            import_from_file(script_path).run(**pms)
+        if wd_path != cwd_path:
+            ## back to current work dir
+            os.chdir(cwd_path)
+        return pd.Series(params).to_frame("params")["params"]
 
     kws_runner["verbose"] = verbose
 
@@ -1229,7 +1254,7 @@ def run_cells(
         dry (bool): `run_tasks` only logs its parameters and whether the path-like ones exist.
 
     Notes:
-        Runs from the notebook's folder (the cwd is restored after). Lines starting with `%` or `!` are skipped.
+        Runs from the notebook's folder (the cwd is restored after). The IPython magic and shell lines are skipped.
         The folder of the current Python is put first in `PATH`, so a kernel started as `python` (e.g. `python3`)
         uses this environment. `MPLBACKEND` defaults to `Agg`.
         For the cache of the nested `run_tasks` calls, set `ROUX_CACHE_DIR`.

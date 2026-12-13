@@ -24,7 +24,7 @@ from roux.lib.io import (
 from roux.lib.log import to_diff
 from roux.lib.sys import mv_ln_s, read_ps
 from roux.workflow.cfgs import read_config, read_metadata, to_cfg_run_arc
-from roux.workflow.io import replacestar, to_pkg, to_pub, to_scr, to_scrs
+from roux.workflow.io import replacestar, to_pkg, to_scr, to_scrs
 from roux.workflow.log import test_params
 from roux.workflow.nb import (
     to_clean_nb,
@@ -33,6 +33,7 @@ from roux.workflow.nb import (
     to_html,
     to_nb_kernel,
 )
+from roux.workflow.phases import run_workflow
 from roux.workflow.pms import pre_params, to_params
 from roux.workflow.task import (
     check_tasks,
@@ -276,7 +277,18 @@ def query_table(
 
 
 ## begin
-parser = argh.ArghParser()
+class _Parser(argh.ArghParser):
+    """`run-workflow` has its own (argparse) arguments: given to it as they are, before argh parses them."""
+
+    def dispatch(self, *args, **kws):
+        import sys
+
+        if sys.argv[1:2] == ["run-workflow"]:
+            return run_workflow(sys.argv[2:])
+        return super().dispatch(*args, **kws)
+
+
+parser = _Parser()
 parser.add_commands(
     [
         ## io
@@ -328,8 +340,8 @@ parser.add_commands(
         ### notebooks repository to a package
         to_pkg,
         to_scrs,  ## notebooks to scripts, in the repository
-        ### analysis repository to a paper repository
-        to_pub,
+        ### the notebook workflow of an analysis repository (`workflow.yaml`; `roux run-workflow --help`)
+        run_workflow,
         ## ui
         gui,
     ]

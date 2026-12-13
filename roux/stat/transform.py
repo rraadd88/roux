@@ -160,7 +160,7 @@ def get_q(
         raise ValueError(method)
 
     ds4 = ds1.map(
-        pd.DataFrame({"P": ds1, "Q": ds3}).drop_duplicates().set_index("P")["Q"]
+        pd.DataFrame({"P": ds2, "Q": ds3}).drop_duplicates().set_index("P")["Q"]
     )
     if verb:
         from roux.stat.io import perc_label

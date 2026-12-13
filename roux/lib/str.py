@@ -92,6 +92,76 @@ def replace_many(
 replacemany = replace_many
 
 
+## the symbols named in `label_to_name` (between underscores): latex commands and characters
+_LABEL_COMMANDS = {
+    "geq": "ge",
+    "ge": "ge",
+    "leq": "le",
+    "le": "le",
+    "gt": "gt",
+    "lt": "lt",
+    "pm": "pm",
+    "times": "x",
+}
+_LABEL_CHARS = {"≥": "ge", "≤": "le", ">": "gt", "<": "lt", "±": "pm", "%": "pct"}
+## the latex commands that only format their argument: dropped (their argument kept)
+_LABEL_FORMATS = {
+    "mathit",
+    "mathrm",
+    "mathbf",
+    "mathsf",
+    "mathtt",
+    "mathcal",
+    "textit",
+    "textbf",
+    "textrm",
+    "text",
+    "it",
+    "bf",
+    "rm",
+}
+
+
+def label_to_name(label: str) -> str:
+    """
+    A text label (e.g. of a figure, a panel or a plot) cleaned into a name (e.g. of a file or a folder): the latex
+    stripped, the comparison and a few other symbols named, lowercase, the other characters but letters and digits `_`
+    (once, none at the ends).
+
+    Parameters:
+        label (str): the label, with latex (`$...$`) or not.
+
+    Returns:
+        name (str): `[a-z0-9_]+`; a label without letters or digits: an error.
+
+    Examples:
+        >>> label_to_name("Pancancer survey")
+        'pancancer_survey'
+        >>> label_to_name(r"$\\mathit{UGT2A1}$ expression")
+        'ugt2a1_expression'
+        >>> label_to_name("Fraction $>$0.5")
+        'fraction_gt_0_5'
+        >>> label_to_name(r"$\\Delta$PSI ($\\geq$10%)")
+        'delta_psi_ge_10_pct'
+    """
+    s = re.sub(
+        r"\\([A-Za-z]+)",
+        ## the formatting commands dropped, the symbols named, the others: their names (e.g. `\Delta` -> delta)
+        lambda m: (
+            " "
+            if m.group(1) in _LABEL_FORMATS
+            else f" {_LABEL_COMMANDS.get(m.group(1), m.group(1))} "
+        ),
+        str(label),
+    )
+    for k, v in _LABEL_CHARS.items():
+        s = s.replace(k, f" {v} ")
+    s = re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")
+    if not s:
+        raise ValueError(f"label {label!r}: no letters or digits for a name")
+    return s
+
+
 def to_norm_str(s, replacewith="_"):
     import re
 
@@ -715,7 +785,6 @@ def type_str(s):
     Examples:
         Numbers as strings e.g. '1.2' to 1.2
     """
-    import ast
 
     if not isinstance(s, str):
         return s
@@ -737,20 +806,20 @@ def type_str(s):
                 if s.startswith("["):
                     try:
                         # Try converting to a list
-                        result = ast.literal_eval(s)
-                    except (ValueError, SyntaxError):
+                        result = eval(s)
+                    except ValueError:
                         pass
                 elif s.startswith("{"):
                     try:
                         # Try converting to a dict
-                        result = ast.literal_eval(s)
-                    except (ValueError, SyntaxError):
+                        result = eval(s)
+                    except ValueError:
                         pass
                 elif s[0].isalnum():
                     try:
                         # last Try
-                        result = ast.literal_eval(s)
-                    except (ValueError, SyntaxError):
+                        result = eval(s)
+                    except NameError:
                         # logging.warning
                         # logging.warning(f"{str(e)} for {s}")
                         logging.warning(f"not type converted: {s}")

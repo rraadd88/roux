@@ -638,3 +638,247 @@ def to_nb_kernel(
             outp = p if outp is None else outp
             nbformat.write(nb, outp)
             return kernel
+
+
+## edits of notebook cells by exact text
+class NbEditor:
+    """
+    Edits of a notebook's cells by exact text, saved on exit (if any edit and no error).
+
+    Each edit finds its cell by a text that must be in exactly one cell of the kind (and once in it), so a stale or
+    ambiguous anchor fails instead of editing the wrong cell; the edited code cells' outputs are cleared; the file
+    keeps its JSON indent (`to_replaced_nb` replaces without these checks).
+
+    Usage:
+        with NbEditor('nbs_x/run.ipynb') as nb:
+            nb.replace('old text', 'new text')           ## in exactly one code cell, once
+            nb.insert_after('anchor text', 'source')     ## a new code cell after the cell with the anchor
+            nb.remove('anchor text')                     ## the cell with the anchor
+            nb.tag('anchor text', 'parameters')
+            nb.untag('anchor text', 'skip-execution')
+
+        ## from the shell (the edits in the order given; multi-line texts: bash $'...\\n...')
+        python -m roux.workflow.nb nbs_x/run.ipynb --replace 'old text' 'new text' --tag 'anchor text' skip-execution
+
+    Parameters:
+        path (str): the notebook (.ipynb).
+        kinds (tuple): the cell types searched by default.
+    """
+
+    def __init__(self, path, kinds=("code",)):
+        import json
+
+        self.path = Path(path)
+        self.raw = self.path.read_text()
+        self.nb = json.loads(self.raw)
+        self.kinds = kinds
+        self.edited = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None and self.edited:
+            self.save()
+
+    @staticmethod
+    def src(c):
+        """The source text of a cell."""
+        return "".join(c["source"])
+
+    def has(self, text, kinds=None):
+        """Whether a cell of `kinds` has `text` (e.g. to skip an edit already made)."""
+        return any(
+            text in self.src(c)
+            for c in self.nb["cells"]
+            if c["cell_type"] in (kinds or self.kinds)
+        )
+
+    def set_source(self, c, s):
+        """Set a cell's source; a code cell's outputs are cleared."""
+        c["source"] = s.splitlines(keepends=True)
+        if c["cell_type"] == "code":
+            c["outputs"] = []
+            c["execution_count"] = None
+        self.edited += 1
+
+    def find(self, text, kinds=None):
+        """The one cell of `kinds` with `text` (once in it); an error otherwise."""
+        hits = [
+            c
+            for c in self.nb["cells"]
+            if c["cell_type"] in (kinds or self.kinds) and text in self.src(c)
+        ]
+        assert len(hits) == 1, (self.path.name, text[:80], f"{len(hits)} cells")
+        assert self.src(hits[0]).count(text) == 1, (
+            self.path.name,
+            text[:80],
+            "repeated in the cell",
+        )
+        return hits[0]
+
+    def replace(self, old, new, kinds=None):
+        """Replace `old` by `new` in the one cell with `old`."""
+        c = self.find(old, kinds)
+        self.set_source(c, self.src(c).replace(old, new))
+        return c
+
+    def insert_after(self, anchor, source, tags=None):
+        """A new code cell with `source` after the cell with `anchor`."""
+        import uuid
+
+        c = self.find(anchor)
+        new = {
+            "cell_type": "code",
+            "execution_count": None,
+            "id": uuid.uuid4().hex[:8],
+            "metadata": {"tags": tags} if tags else {},
+            "outputs": [],
+            "source": [],
+        }
+        self.set_source(new, source)
+        self.nb["cells"].insert(self.nb["cells"].index(c) + 1, new)
+        return new
+
+    def remove(self, anchor):
+        """Remove the cell with `anchor`."""
+        self.nb["cells"].remove(self.find(anchor))
+        self.edited += 1
+
+    def tag(self, anchor, tag):
+        """Add `tag` to the cell with `anchor`."""
+        c = self.find(anchor)
+        tags = c.setdefault("metadata", {}).setdefault("tags", [])
+        if tag not in tags:
+            tags.append(tag)
+            self.edited += 1
+
+    def untag(self, anchor, tag):
+        """Remove `tag` from the cell with `anchor`."""
+        c = self.find(anchor)
+        tags = c.get("metadata", {}).get("tags", [])
+        if tag in tags:
+            tags.remove(tag)
+            self.edited += 1
+
+    def save(self):
+        """Write the notebook, with the indent of the file as read."""
+        import json
+
+        indent = 1 if self.raw.startswith('{\n "') else 2
+        self.path.write_text(
+            json.dumps(self.nb, indent=indent, ensure_ascii=False) + "\n"
+        )
+        logging.info(f"edited {self.path} ({self.edited} edits)")
+
+
+def replace_in_cells(
+    nb_path,
+    replaces: dict,
+    cell_type: str = "code",
+    skip_done: bool = True,
+):
+    """
+    Replace texts in a notebook's cells, each in exactly one cell (once); the edited code cells' outputs cleared.
+
+    Parameters:
+        nb_path (str): the notebook, edited in place.
+        replaces (dict): {old text: new text}.
+        cell_type (str): the type of the cells.
+        skip_done (bool): skip a replacement already made (the new text in a cell, and the old one in no cell or a
+            part of the new one), so that re-runs are idempotent.
+
+    Returns:
+        int: the number of edits.
+    """
+    with NbEditor(nb_path, kinds=(cell_type,)) as nb:
+        for old, new in replaces.items():
+            ## done: the new text is there, and the old one gone (or part of the new one, e.g. lines appended)
+            if skip_done and nb.has(new) and (old in new or not nb.has(old)):
+                continue
+            nb.replace(old, new)
+        return nb.edited
+
+
+def main(argv=None):
+    """The edits of `NbEditor` from the shell, in the order given (saved only if all succeed)."""
+    import argparse
+
+    class Ordered(argparse.Action):
+        def __call__(self, parser, ns, values, option_string=None):
+            ns.edits = (ns.edits or []) + [(self.dest, values)]
+
+    ap = argparse.ArgumentParser(
+        prog="python -m roux.workflow.nb",
+        description="Edits of a notebook's cells by exact text (each anchor in exactly one cell).",
+    )
+    ap.add_argument("nb_path")
+    ap.add_argument(
+        "--replace",
+        nargs=2,
+        metavar=("OLD", "NEW"),
+        action=Ordered,
+        help="replace (skipped if done)",
+    )
+    ap.add_argument(
+        "--tag",
+        nargs=2,
+        metavar=("ANCHOR", "TAG"),
+        action=Ordered,
+        help="add a cell tag",
+    )
+    ap.add_argument(
+        "--tag-exact",
+        nargs=2,
+        metavar=("SOURCE", "TAG"),
+        action=Ordered,
+        help="add a cell tag to the one cell whose whole source is SOURCE (e.g. a bare variable shown)",
+    )
+    ap.add_argument(
+        "--insert-after",
+        nargs=2,
+        metavar=("ANCHOR", "SOURCE"),
+        action=Ordered,
+        help="a new code cell",
+    )
+    ap.add_argument(
+        "--remove", nargs=1, metavar="ANCHOR", action=Ordered, help="remove a cell"
+    )
+    ap.add_argument(
+        "--markdown",
+        action="store_true",
+        help="the anchors in the markdown cells (e.g. a heading); default: the code cells",
+    )
+    ap.set_defaults(edits=None)
+    a = ap.parse_args(argv)
+    if not a.edits:
+        ap.error("no edit given")
+    with NbEditor(a.nb_path, kinds=("markdown",) if a.markdown else ("code",)) as nb:
+        for op, v in a.edits:
+            if op == "replace":
+                if not (
+                    nb.has(v[1]) and (v[0] in v[1] or not nb.has(v[0]))
+                ):  ## as replace_in_cells: idempotent
+                    nb.replace(*v)
+            elif op == "tag":
+                nb.tag(*v)
+            elif op == "tag_exact":
+                hits = [
+                    c
+                    for c in nb.nb["cells"]
+                    if c["cell_type"] in nb.kinds and nb.src(c).strip() == v[0].strip()
+                ]
+                assert len(hits) == 1, (a.nb_path, v[0][:80], f"{len(hits)} cells")
+                tags = hits[0].setdefault("metadata", {}).setdefault("tags", [])
+                if v[1] not in tags:
+                    tags.append(v[1])
+                    nb.edited += 1
+            elif op == "insert_after":
+                nb.insert_after(*v)
+            elif op == "remove":
+                nb.remove(*v)
+        print(f"{a.nb_path}: {nb.edited} edit(s)")
+
+
+if __name__ == "__main__":
+    main()

@@ -108,6 +108,8 @@ def plot_dists_by_bins(
         **kws_plot_dists,
     )
     if show_corr != False:
+        ## the tests of the distributions (`plot_dists`' ax.stats), kept next to the correlation's
+        stats_dists = getattr(ax, "stats", None)
         kws_show_corr = {}
         if isinstance(show_corr, dict):
             kws_show_corr = show_corr
@@ -137,6 +139,8 @@ def plot_dists_by_bins(
                 **kws_show_corr,
             },
         )
+        if stats_dists is not None:
+            ax.stats = {"dists": stats_dists, "corr": getattr(ax, "stats", None)}
     ax.set(
         ylabel=y,
     )
