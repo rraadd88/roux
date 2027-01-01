@@ -23,7 +23,7 @@ license = "GPL-3.0-or-later"
 requires-python = ">=3.10, <4"
 dependencies = [
     "numpy>=1.17.3",
-    "pandas>=0.25.3,<=2.3.3", # <3: pandas 3 compatibility work pending (copy-on-write, string dtype)
+    "pandas>=0.25.3,<=3.1.2", # <3: pandas 3 compatibility work pending (copy-on-write, string dtype)
     "pyyaml>=5.1",
     "matplotlib>=2.2",
     "seaborn>=0.8",
